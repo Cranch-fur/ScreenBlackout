@@ -28,7 +28,10 @@ On a regular LCD it still works, but black will glow slightly because the backli
 | Black out one monitor | its number (**1**, **2**, **3**…) | the big number |
 | Black out every monitor | **0** | **All monitors** |
 | Black out several chosen monitors | **Ctrl + number** to tick each one, then **Enter** | right-click the boxes (or their checkboxes), then **Black out ticked** |
+| Switch between black and white | **Space** | — |
 | Cancel | **Esc** | — |
+
+**Only one screen?** There's nothing to choose, so it goes black straight away. Press **Space** while it's black to switch to white and back.
 
 To bring a screen back, click on the black screen or press any key while it's focused. You can also right-click **Screen Blackout** in the taskbar and choose **Close window**.
 
@@ -36,6 +39,7 @@ To bring a screen back, click on the black screen or press any key while it's fo
 
 ## Good to know
 
+- **Black or white.** Press **Space** to switch to white mode, which fills the screen with pure white instead. The boxes and the app icon turn light so you can see which mode you're in. Your last choice is remembered for next time. White mode doesn't help against OLED burn-in; use black for that.
 - **First launch takes a few seconds.** Screen Blackout sets itself up the first time you run it. Every launch after that is close to instant.
 - **Nothing to install.** Everything lives inside the single `.bat` file. It uses tools that already come with Windows.
 - **Works on Windows 7 and newer** (7, 8, 8.1, 10 and 11). It should also work on Vista and XP but hasn't been tested there. XP also needs .NET Framework 2.0 or newer installed.

@@ -475,6 +475,7 @@ static class ScreenBlackout
     static readonly List<IntPtr> blackHandles = new List<IntPtr>(); // List, not HashSet: works on .NET 2.0
     static bool allBlack;
     static DateTime blackSince;
+    static DateTime lastModeSwitch;
     const int GRACE_MS = 400; // keys pressed right after the blackout appears don't close it
 
     static Screen[] screens;
@@ -482,26 +483,126 @@ static class ScreenBlackout
     static DateTime[] lastToggle;
     static ApplicationContext ctx;
     static Control invoker;
-    static Icon appIcon;
+    static Icon darkIcon, lightIcon;
     static Strings text;
+    static string tipFormat; // hint text with {0} = monitor count, {1} = mode line
 
-    static readonly List<Form>        idForms    = new List<Form>();        // every window shown while choosing
-    static readonly List<Form>        boxes      = new List<Form>();        // number box per screen
-    static readonly List<CheckSquare> checks     = new List<CheckSquare>(); // checkbox per screen
+    static readonly List<Form>          idForms    = new List<Form>();          // every window shown while choosing
+    static readonly List<Form>          boxes      = new List<Form>();          // number box per screen
+    static readonly List<Label>         numLabels  = new List<Label>();
+    static readonly List<Label>         tipLabels  = new List<Label>();
+    static readonly List<CheckSquare>   checks     = new List<CheckSquare>();   // checkbox per screen
+    static readonly List<OverlayButton> buttons    = new List<OverlayButton>(); // every button under the boxes
     static readonly List<OverlayButton> selButtons = new List<OverlayButton>(); // "Black out ticked" per screen
-    static readonly List<Form>        blackForms = new List<Form>();
+    static readonly List<Form>          blackForms = new List<Form>();
 
-    static readonly Color BoxColor         = Color.FromArgb(20, 20, 20);
-    static readonly Color BoxSelectedColor = Color.FromArgb(22, 45, 78);
-    static readonly Color HoverColor       = Color.FromArgb(55, 55, 55);
-    static readonly Color Accent           = Color.FromArgb(0, 120, 215);
-    static readonly Color AccentDark       = Color.FromArgb(0, 90, 170);
+    // ---------- Dark (black) / bright (white) mode ----------
+    static bool lightMode;
+
+    class Theme
+    {
+        public Color Fill, Box, BoxTicked, Num, Tip, CheckBorder, CheckHover,
+                     Btn, BtnHover, BtnText, Sel, SelHover, DisabledBack, DisabledText;
+    }
+
+    static readonly Theme DarkTheme  = MakeDarkTheme();
+    static readonly Theme LightTheme = MakeLightTheme();
+    static readonly Color Accent = Color.FromArgb(0, 120, 215);
+
+    static Theme MakeDarkTheme()
+    {
+        Theme t = new Theme();
+        t.Fill = Color.Black;
+        t.Box = Color.FromArgb(20, 20, 20);    t.BoxTicked = Color.FromArgb(22, 45, 78);
+        t.Num = Color.White;                    t.Tip = Color.Gray;
+        t.CheckBorder = Color.FromArgb(190, 190, 190); t.CheckHover = Color.FromArgb(50, 255, 255, 255);
+        t.Btn = Color.FromArgb(20, 20, 20);    t.BtnHover = Color.FromArgb(55, 55, 55); t.BtnText = Color.White;
+        t.Sel = Color.FromArgb(0, 90, 170);    t.SelHover = Color.FromArgb(0, 120, 215);
+        t.DisabledBack = Color.FromArgb(28, 28, 28); t.DisabledText = Color.FromArgb(95, 95, 95);
+        return t;
+    }
+
+    static Theme MakeLightTheme()
+    {
+        Theme t = new Theme();
+        t.Fill = Color.White;
+        t.Box = Color.FromArgb(242, 242, 242); t.BoxTicked = Color.FromArgb(204, 226, 250);
+        t.Num = Color.FromArgb(20, 20, 20);    t.Tip = Color.FromArgb(105, 105, 105);
+        t.CheckBorder = Color.FromArgb(100, 100, 100); t.CheckHover = Color.FromArgb(35, 0, 0, 0);
+        t.Btn = Color.FromArgb(242, 242, 242); t.BtnHover = Color.FromArgb(218, 218, 218); t.BtnText = Color.FromArgb(20, 20, 20);
+        t.Sel = Color.FromArgb(0, 103, 192);   t.SelHover = Color.FromArgb(0, 120, 215);
+        t.DisabledBack = Color.FromArgb(232, 232, 232); t.DisabledText = Color.FromArgb(165, 165, 165);
+        return t;
+    }
+
+    static Theme T { get { return lightMode ? LightTheme : DarkTheme; } }
+    static Icon CurrentIcon { get { return lightMode ? lightIcon : darkIcon; } }
+
+    static string SettingsPath
+    {
+        get { return Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "settings.txt"); }
+    }
+
+    static void LoadMode()
+    {
+        try { lightMode = File.Exists(SettingsPath) && File.ReadAllText(SettingsPath).Trim() == "mode=light"; }
+        catch { lightMode = false; }
+    }
+
+    static void SaveMode()
+    {
+        try { File.WriteAllText(SettingsPath, lightMode ? "mode=light" : "mode=dark"); }
+        catch { }
+    }
+
+    // Space switches between black and white; the choice is remembered for next time
+    static void SwitchMode()
+    {
+        lightMode = !lightMode;
+        SaveMode();
+        ApplyTheme();
+    }
+
+    static void RequestModeSwitch()
+    {
+        // The hook and the hotkey can both report the same press: only switch once
+        if ((DateTime.UtcNow - lastModeSwitch).TotalMilliseconds < 150) return;
+        lastModeSwitch = DateTime.UtcNow;
+        Later(SwitchMode);
+    }
+
+    static string TipText()
+    {
+        return string.Format(tipFormat, screens.Length, lightMode ? text.ModeToBlack : text.ModeToWhite);
+    }
+
+    static void ApplyTheme()
+    {
+        Theme t = T;
+        for (int i = 0; i < boxes.Count; i++)
+        {
+            boxes[i].BackColor     = selected[i] ? t.BoxTicked : t.Box;
+            numLabels[i].ForeColor = t.Num;
+            tipLabels[i].ForeColor = t.Tip;
+            tipLabels[i].Text      = TipText();
+            checks[i].Invalidate();
+        }
+        foreach (OverlayButton b in buttons) b.Refresh();
+        foreach (Form f in blackForms) f.BackColor = t.Fill;
+
+        Icon ic = CurrentIcon;
+        if (ic != null)
+        {
+            foreach (Form f in idForms)    f.Icon = ic;
+            foreach (Form f in blackForms) f.Icon = ic;
+        }
+    }
 
     // ---------- Win32 ----------
     const int WH_KEYBOARD_LL = 13;
     const int WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105;
     const int WM_HOTKEY = 0x0312;
-    const int VK_RETURN = 0x0D, VK_CONTROL = 0x11, VK_ESCAPE = 0x1B;
+    const int VK_RETURN = 0x0D, VK_CONTROL = 0x11, VK_ESCAPE = 0x1B, VK_SPACE = 0x20;
     const int LLKHF_INJECTED = 0x10;
     const uint MOD_CONTROL  = 0x0002;
     const uint MOD_NOREPEAT = 0x4000;
@@ -556,6 +657,7 @@ static class ScreenBlackout
     {
         RegisterKey(VK_ESCAPE, 0);
         RegisterKey(VK_RETURN, 0);
+        RegisterKey(VK_SPACE, 0);
         for (int vk = 0x30; vk <= 0x39; vk++) { RegisterKey(vk, 0); RegisterKey(vk, MOD_CONTROL); }
         for (int vk = 0x60; vk <= 0x69; vk++) { RegisterKey(vk, 0); RegisterKey(vk, MOD_CONTROL); }
     }
@@ -586,16 +688,31 @@ static class ScreenBlackout
 
             CultureInfo culture = ParseLanguage(args);
             text = Strings.For(culture ?? CultureInfo.CurrentUICulture);
+            LoadMode();
 
             screens = Screen.AllScreens;
-            appIcon = LoadIcon();
+            selected = new bool[screens.Length];
+            lastToggle = new DateTime[screens.Length];
+            darkIcon  = LoadDarkIcon();
+            lightIcon = LoadLightIcon();
+            if (lightIcon == null) lightIcon = darkIcon;
             ctx = new ApplicationContext();
             invoker = new Control();
             IntPtr forceHandle = invoker.Handle; // create the handle so BeginInvoke works
             hotkeys = new HotkeyWindow();
 
             hook = SetWindowsHookEx(WH_KEYBOARD_LL, hookProc, GetModuleHandle(null), 0);
-            ShowIds();
+
+            if (screens.Length == 1)
+            {
+                // Only one screen: nothing to choose, black it out right away
+                ShowBlack(new List<Screen>(screens));
+                phase = 2;
+            }
+            else
+            {
+                ShowIds();
+            }
 
             Application.Run(ctx);
 
@@ -671,6 +788,13 @@ static class ScreenBlackout
             // (e.g. a game on another screen) belong to that app: leave them alone.
             if (!allBlack && !BlackHasFocus()) return false;
 
+            // With a single screen there was no chooser, so Space switches black / white here
+            if (vk == VK_SPACE && screens.Length == 1)
+            {
+                if (!repeat && !injected) RequestModeSwitch();
+                return true;
+            }
+
             if (repeat || injected) return true;
             if ((DateTime.UtcNow - blackSince).TotalMilliseconds < GRACE_MS) return true;
 
@@ -683,12 +807,13 @@ static class ScreenBlackout
 
     static bool IsChoiceKey(int vk)
     {
-        return vk == VK_ESCAPE || vk == VK_RETURN || Digit(vk) >= 0;
+        return vk == VK_ESCAPE || vk == VK_RETURN || vk == VK_SPACE || Digit(vk) >= 0;
     }
 
     // Handles keys while choosing. Returns true if the key was used.
-    //   1-9 = black out that monitor     0 = all     Esc = cancel
+    //   1-9 = black out that monitor     0 = all       Esc = cancel
     //   Ctrl+1-9 = tick/untick monitor   Enter = black out ticked monitors
+    //   Space = switch between black and white
     static bool SelectByKey(int vk, bool ctrl)
     {
         if (phase != 1) return false;
@@ -696,6 +821,11 @@ static class ScreenBlackout
         if (vk == VK_ESCAPE)
         {
             choice = CHOICE_CANCEL;
+        }
+        else if (vk == VK_SPACE)
+        {
+            RequestModeSwitch();
+            return true;
         }
         else if (vk == VK_RETURN)
         {
@@ -766,7 +896,7 @@ static class ScreenBlackout
         if (phase != 1 || i < 0 || i >= screens.Length) return;
         selected[i] = !selected[i];
         checks[i].Checked  = selected[i];
-        boxes[i].BackColor = selected[i] ? BoxSelectedColor : BoxColor;
+        boxes[i].BackColor = selected[i] ? T.BoxTicked : T.Box;
 
         bool any = AnySelected();
         foreach (OverlayButton b in selButtons) b.Enabled = any;
@@ -777,9 +907,12 @@ static class ScreenBlackout
         UnregisterChoiceHotkeys();
         foreach (Form f in idForms.ToArray()) f.Close();
         idForms.Clear();
-        selButtons.Clear();
         boxes.Clear();
+        numLabels.Clear();
+        tipLabels.Clear();
         checks.Clear();
+        buttons.Clear();
+        selButtons.Clear();
 
         if (choice == CHOICE_CANCEL) { Finish(); return; }
 
@@ -815,7 +948,7 @@ static class ScreenBlackout
         f.TopMost         = true;
         f.ShowInTaskbar   = false;
         f.KeyPreview      = true;
-        if (appIcon != null) f.Icon = appIcon;
+        if (CurrentIcon != null) f.Icon = CurrentIcon;
         // Fallback keyboard path (used only if the global hook could not be installed)
         f.KeyDown += delegate(object s, KeyEventArgs e) { if (hook == IntPtr.Zero && OnKey((int)e.KeyCode, true,  false)) e.Handled = true; };
         f.KeyUp   += delegate(object s, KeyEventArgs e) { if (hook == IntPtr.Zero && OnKey((int)e.KeyCode, false, false)) e.Handled = true; };
@@ -836,79 +969,92 @@ static class ScreenBlackout
         c.MouseDoubleClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Right) Toggle(index); };
     }
 
-    // A clickable dark box with text, used for the buttons under each number box
+    // A clickable box with text, used for the buttons under each number box
     class OverlayButton
     {
         public readonly Form Win;
         readonly Label lbl;
-        readonly Color back, hover;
-        static readonly Color DisabledBack = Color.FromArgb(28, 28, 28);
-        static readonly Color DisabledFore = Color.FromArgb(95, 95, 95);
+        readonly bool primary; // primary = blue "Black out ticked" button
         bool enabled = true;
+        bool hovering;
 
-        public OverlayButton(string title, string label, Font font, Color back, Color hover, MethodInvoker onClick)
+        public OverlayButton(string title, string label, Font font, bool primary, MethodInvoker onClick)
         {
-            this.back = back;
-            this.hover = hover;
+            this.primary = primary;
             Size ts = TextRenderer.MeasureText(label, font);
 
             Win = NewOverlay();
-            Win.Text      = title;
-            Win.BackColor = back;
-            Win.Size      = new Size(ts.Width + 48, ts.Height + 28);
+            Win.Text = title;
+            Win.Size = new Size(ts.Width + 48, ts.Height + 28);
 
             lbl = new Label();
             lbl.Text        = label;
             lbl.Dock        = DockStyle.Fill;
             lbl.TextAlign   = ContentAlignment.MiddleCenter;
-            lbl.ForeColor   = Color.White;
             lbl.Font        = font;
-            lbl.Cursor      = Cursors.Hand;
             lbl.RightToLeft = text.Rtl ? RightToLeft.Yes : RightToLeft.No;
             lbl.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left && enabled) onClick(); };
-            lbl.MouseEnter += delegate { if (enabled) Win.BackColor = this.hover; };
-            lbl.MouseLeave += delegate { if (enabled) Win.BackColor = this.back; };
+            lbl.MouseEnter += delegate { hovering = true;  Refresh(); };
+            lbl.MouseLeave += delegate { hovering = false; Refresh(); };
             Win.Controls.Add(lbl);
 
             // Closing it any other way (e.g. Alt+F4) cancels
             Win.FormClosed += delegate { if (phase == 1) Pick(CHOICE_CANCEL); };
+            Refresh();
         }
 
         // Disabled = dimmed and not clickable (e.g. "Black out ticked" with nothing ticked)
         public bool Enabled
         {
             get { return enabled; }
-            set
+            set { enabled = value; Refresh(); }
+        }
+
+        // Re-applies colors for the current state and mode
+        public void Refresh()
+        {
+            Theme t = T;
+            if (!enabled)
             {
-                enabled = value;
-                lbl.ForeColor = enabled ? Color.White : DisabledFore;
-                lbl.Cursor    = enabled ? Cursors.Hand : Cursors.Default;
-                bool over = Win.Visible && Win.Bounds.Contains(Cursor.Position);
-                Win.BackColor = !enabled ? DisabledBack : (over ? hover : back);
+                Win.BackColor = t.DisabledBack;
+                lbl.ForeColor = t.DisabledText;
+                lbl.Cursor    = Cursors.Default;
+                return;
             }
+            if (primary)
+            {
+                Win.BackColor = hovering ? t.SelHover : t.Sel;
+                lbl.ForeColor = Color.White;
+            }
+            else
+            {
+                Win.BackColor = hovering ? t.BtnHover : t.Btn;
+                lbl.ForeColor = t.BtnText;
+            }
+            lbl.Cursor = Cursors.Hand;
         }
     }
 
     // ---------- Phase 1: ID number + checkbox on every screen ----------
     static void ShowIds()
     {
-        selected   = new bool[screens.Length];
-        lastToggle = new DateTime[screens.Length];
         bool rtl = text.Rtl;
 
-        string hint = string.Format(text.Hint, screens.Length) + "\n" + string.Format(text.SelectHint, screens.Length);
+        tipFormat = text.Hint + "\n" + text.SelectHint + "\n{1}";
 
         Font numFont = PickFont(new string[] { "Segoe UI", "Tahoma", "Arial" }, 140, FontStyle.Bold);
         Font tipFont = PickFont(text.Fonts, 14);
         Font btnFont = PickFont(text.Fonts, 20);
 
-        Size hintSize = TextRenderer.MeasureText(hint, tipFont);
-        int boxW = Math.Max(360, hintSize.Width + 40);
-        int tipH = hintSize.Height + 16;
+        // Size the box for the longer of the two mode lines, so it never changes size
+        Size s1 = TextRenderer.MeasureText(string.Format(tipFormat, screens.Length, text.ModeToWhite), tipFont);
+        Size s2 = TextRenderer.MeasureText(string.Format(tipFormat, screens.Length, text.ModeToBlack), tipFont);
+        int boxW = Math.Max(360, Math.Max(s1.Width, s2.Width) + 40);
+        int tipH = Math.Max(s1.Height, s2.Height) + 16;
         int boxH = 280 + tipH;
 
         string allLabel = text.All + "   (0)";
-        string selLabel = text.Selected + "   (Enter)";
+        string selLabel = text.Selected + "   (" + text.EnterKey + ")";
         const int gap = 10;
 
         for (int i = 0; i < screens.Length; i++)
@@ -917,26 +1063,22 @@ static class ScreenBlackout
             Rectangle b = screens[i].Bounds;
 
             Form f = NewOverlay();
-            f.Text      = "MonitorID";
-            f.BackColor = BoxColor;
-            f.Size      = new Size(boxW, boxH);
-            f.Location  = new Point(b.X + (b.Width - boxW) / 2, b.Y + (b.Height - boxH) / 2);
+            f.Text     = "MonitorID";
+            f.Size     = new Size(boxW, boxH);
+            f.Location = new Point(b.X + (b.Width - boxW) / 2, b.Y + (b.Height - boxH) / 2);
 
             Label num = new Label();
             num.Text      = (i + 1).ToString();
             num.Dock      = DockStyle.Fill;
             num.TextAlign = ContentAlignment.MiddleCenter;
-            num.ForeColor = Color.White;
             num.Font      = numFont;
             num.Cursor    = Cursors.Hand;
             num.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) Pick(index); };
 
             Label tip = new Label();
-            tip.Text        = hint;
             tip.Dock        = DockStyle.Bottom;
             tip.Height      = tipH;
             tip.TextAlign   = ContentAlignment.MiddleCenter;
-            tip.ForeColor   = Color.Gray;
             tip.Font        = tipFont;
             tip.RightToLeft = rtl ? RightToLeft.Yes : RightToLeft.No;
 
@@ -961,12 +1103,14 @@ static class ScreenBlackout
 
             idForms.Add(f);
             boxes.Add(f);
+            numLabels.Add(num);
+            tipLabels.Add(tip);
             checks.Add(chk);
 
             // Buttons directly under the number box:  [ All monitors (0) ]  [ Black out ticked (Enter) ]
-            OverlayButton all = new OverlayButton("AllMonitors", allLabel, btnFont, BoxColor, HoverColor,
+            OverlayButton all = new OverlayButton("AllMonitors", allLabel, btnFont, false,
                                                   delegate { Pick(CHOICE_ALL); });
-            OverlayButton sel = new OverlayButton("BlackOutTicked", selLabel, btnFont, AccentDark, Accent,
+            OverlayButton sel = new OverlayButton("BlackOutTicked", selLabel, btnFont, true,
                                                   delegate { if (AnySelected()) Pick(CHOICE_SELECTED); });
             sel.Enabled = false; // dimmed until a monitor is ticked
 
@@ -1000,29 +1144,32 @@ static class ScreenBlackout
 
             idForms.Add(all.Win);
             idForms.Add(sel.Win);
+            buttons.Add(all);
+            buttons.Add(sel);
             selButtons.Add(sel);
         }
 
+        ApplyTheme();
         foreach (Form f in idForms) f.Show();
         BringToFront(boxes[0]);
         phase = 1;
         RegisterChoiceHotkeys();
     }
 
-    // ---------- Phase 2: black out the chosen screen(s) ----------
+    // ---------- Phase 2: black (or white) out the chosen screen(s) ----------
     static void ShowBlack(List<Screen> targets)
     {
         foreach (Screen s in targets)
         {
             Form f = NewOverlay();
             f.Text      = "Screen Blackout";
-            f.BackColor = Color.Black;
+            f.BackColor = T.Fill;
             f.Location  = s.Bounds.Location;
             f.Size      = s.Bounds.Size;
             f.Cursor    = Cursors.Default;
-            // One taskbar button for the whole blackout (on the first black screen)
+            // One taskbar button for the whole blackout (on the first screen)
             f.ShowInTaskbar = (blackForms.Count == 0);
-            // Never let it be minimized (e.g. by Win+D); keep the screen black
+            // Never let it be minimized (e.g. by Win+D); keep the screen covered
             f.Resize += delegate(object sender, EventArgs e)
             {
                 Form me = (Form)sender;
@@ -1047,7 +1194,7 @@ static class ScreenBlackout
         BringToFront(blackForms[0]);
     }
 
-    // ---------- Checkbox drawn to match the dark boxes ----------
+    // ---------- Checkbox drawn to match the boxes ----------
     class CheckSquare : Control
     {
         bool isChecked, hover;
@@ -1073,6 +1220,7 @@ static class ScreenBlackout
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            Theme t = T;
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle r = new Rectangle(5, 5, Width - 11, Height - 11);
@@ -1082,9 +1230,9 @@ static class ScreenBlackout
                 if (isChecked)
                     using (Brush br = new SolidBrush(Accent)) g.FillPath(br, p);
                 else if (hover)
-                    using (Brush br = new SolidBrush(Color.FromArgb(50, 255, 255, 255))) g.FillPath(br, p);
+                    using (Brush br = new SolidBrush(t.CheckHover)) g.FillPath(br, p);
 
-                using (Pen pen = new Pen(isChecked ? Accent : Color.FromArgb(190, 190, 190), 2.5f))
+                using (Pen pen = new Pen(isChecked ? Accent : t.CheckBorder, 2.5f))
                     g.DrawPath(pen, p);
             }
 
@@ -1118,8 +1266,8 @@ static class ScreenBlackout
     }
 
     // ---------- Helpers ----------
-    // Icon embedded in the exe at build time (decoded from the .bat file)
-    static Icon LoadIcon()
+    // Dark icon: embedded in the exe at build time (decoded from the .bat file)
+    static Icon LoadDarkIcon()
     {
         try
         {
@@ -1128,6 +1276,13 @@ static class ScreenBlackout
         }
         catch { }
         return null;
+    }
+
+    // Light icon: stored in this source as text
+    static Icon LoadLightIcon()
+    {
+        try { return new Icon(new MemoryStream(Convert.FromBase64String(LightIconData))); }
+        catch { return null; }
     }
 
     static Font PickFont(string[] names, float px)
@@ -1150,12 +1305,271 @@ static class ScreenBlackout
         return new Font(FontFamily.GenericSansSerif, px, style, GraphicsUnit.Pixel);
     }
 
+    const string LightIconData =
+        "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" +
+        "f4hrcac+GvFLAAAAAElFTkSuQmCC";
+
     // ---------- Translations ----------
     // Picked from the Windows display language, or from --lang <code>.
     // {0} is replaced with the number of monitors.
     class Strings
     {
-        public string Hint, SelectHint, All, Selected;
+        public string Hint, SelectHint, All, Selected, EnterKey, ModeToWhite, ModeToBlack;
         public string[] Fonts = { "Segoe UI" };
         public bool Rtl;
 
@@ -1171,7 +1585,59 @@ static class ScreenBlackout
             Strings s = ForBase(ci);
             // "Ctrl+1-N = tick"  ->  "Ctrl+1-N / right-click = tick"
             s.SelectHint = s.SelectHint.Replace("+1-{0} = ", "+1-{0} / " + RightClick(ci) + " = ");
+
+            // Space switches black / white; Enter blacks out the ticked monitors
+            string[] k = KeyWords(ci); // enter key, space key, "white screen", "black screen"
+            s.EnterKey    = k[0];
+            s.ModeToWhite = k[1] + " = " + k[2];
+            s.ModeToBlack = k[1] + " = " + k[3];
             return s;
+        }
+
+        static string[] KeyWords(CultureInfo ci)
+        {
+            string lang = ci.TwoLetterISOLanguageName.ToLowerInvariant();
+            string name = ci.Name;
+            switch (lang)
+            {
+                case "es": return new string[] { "Intro", "Espacio", "pantalla blanca", "pantalla negra" };
+                case "pt": return new string[] { "Enter", "Espa\u00E7o", "tela branca", "tela preta" };
+                case "fr": return new string[] { "Entr\u00E9e", "Espace", "\u00E9cran blanc", "\u00E9cran noir" };
+                case "de": return new string[] { "Enter", "Leertaste", "wei\u00DFer Bildschirm", "schwarzer Bildschirm" };
+                case "it": return new string[] { "Invio", "Spazio", "schermo bianco", "schermo nero" };
+                case "nl": return new string[] { "Enter", "Spatie", "wit scherm", "zwart scherm" };
+                case "pl": return new string[] { "Enter", "Spacja", "bia\u0142y ekran", "czarny ekran" };
+                case "cs": return new string[] { "Enter", "Mezern\u00EDk", "b\u00EDl\u00E1 obrazovka", "\u010Dern\u00E1 obrazovka" };
+                case "sk": return new string[] { "Enter", "Medzern\u00EDk", "biela obrazovka", "\u010Dierna obrazovka" };
+                case "hu": return new string[] { "Enter", "Sz\u00F3k\u00F6z", "feh\u00E9r k\u00E9perny\u0151", "fekete k\u00E9perny\u0151" };
+                case "ro": return new string[] { "Enter", "Spa\u021Biu", "ecran alb", "ecran negru" };
+                case "sv": return new string[] { "Enter", "Mellanslag", "vit sk\u00E4rm", "svart sk\u00E4rm" };
+                case "da": return new string[] { "Enter", "Mellemrum", "hvid sk\u00E6rm", "sort sk\u00E6rm" };
+                case "nb":
+                case "nn":
+                case "no": return new string[] { "Enter", "Mellomrom", "hvit skjerm", "svart skjerm" };
+                case "fi": return new string[] { "Enter", "V\u00E4lily\u00F6nti", "valkoinen n\u00E4ytt\u00F6", "musta n\u00E4ytt\u00F6" };
+                case "tr": return new string[] { "Enter", "Bo\u015Fluk", "beyaz ekran", "siyah ekran" };
+                case "el": return new string[] { "Enter", "\u0394\u03B9\u03AC\u03C3\u03C4\u03B7\u03BC\u03B1", "\u03BB\u03B5\u03C5\u03BA\u03AE \u03BF\u03B8\u03CC\u03BD\u03B7", "\u03BC\u03B1\u03CD\u03C1\u03B7 \u03BF\u03B8\u03CC\u03BD\u03B7" };
+                case "ru": return new string[] { "Enter", "\u041F\u0440\u043E\u0431\u0435\u043B", "\u0431\u0435\u043B\u044B\u0439 \u044D\u043A\u0440\u0430\u043D", "\u0447\u0451\u0440\u043D\u044B\u0439 \u044D\u043A\u0440\u0430\u043D" };
+                case "uk": return new string[] { "Enter", "\u041F\u0440\u043E\u0431\u0456\u043B", "\u0431\u0456\u043B\u0438\u0439 \u0435\u043A\u0440\u0430\u043D", "\u0447\u043E\u0440\u043D\u0438\u0439 \u0435\u043A\u0440\u0430\u043D" };
+                case "bg": return new string[] { "Enter", "\u0418\u043D\u0442\u0435\u0440\u0432\u0430\u043B", "\u0431\u044F\u043B \u0435\u043A\u0440\u0430\u043D", "\u0447\u0435\u0440\u0435\u043D \u0435\u043A\u0440\u0430\u043D" };
+                case "vi": return new string[] { "Enter", "D\u1EA5u c\u00E1ch", "m\u00E0n h\u00ECnh tr\u1EAFng", "m\u00E0n h\u00ECnh \u0111en" };
+                case "id": return new string[] { "Enter", "Spasi", "layar putih", "layar hitam" };
+                case "ms": return new string[] { "Enter", "Space", "skrin putih", "skrin hitam" };
+                case "zh":
+                    return (name.Contains("Hant") || name.EndsWith("TW") || name.EndsWith("HK") || name.EndsWith("MO"))
+                        ? new string[] { "Enter", "\u7A7A\u767D\u9375", "\u767D\u5C4F", "\u9ED1\u5C4F" }
+                        : new string[] { "Enter", "\u7A7A\u683C", "\u767D\u5C4F", "\u9ED1\u5C4F" };
+                case "ja": return new string[] { "Enter", "\u30B9\u30DA\u30FC\u30B9", "\u767D\u3044\u753B\u9762", "\u9ED2\u3044\u753B\u9762" };
+                case "ko": return new string[] { "Enter", "\uC2A4\uD398\uC774\uC2A4", "\uD770 \uD654\uBA74", "\uAC80\uC740 \uD654\uBA74" };
+                case "th": return new string[] { "Enter", "\u0E40\u0E27\u0E49\u0E19\u0E27\u0E23\u0E23\u0E04", "\u0E08\u0E2D\u0E2A\u0E35\u0E02\u0E32\u0E27", "\u0E08\u0E2D\u0E2A\u0E35\u0E14\u0E33" };
+                case "hi": return new string[] { "Enter", "\u0938\u094D\u092A\u0947\u0938", "\u0938\u092B\u093C\u0947\u0926 \u0938\u094D\u0915\u094D\u0930\u0940\u0928", "\u0915\u093E\u0932\u0940 \u0938\u094D\u0915\u094D\u0930\u0940\u0928" };
+                case "ar": return new string[] { "Enter", "\u0645\u0633\u0627\u0641\u0629", "\u0634\u0627\u0634\u0629 \u0628\u064A\u0636\u0627\u0621", "\u0634\u0627\u0634\u0629 \u0633\u0648\u062F\u0627\u0621" };
+                case "fa": return new string[] { "Enter", "\u0641\u0627\u0635\u0644\u0647", "\u0635\u0641\u062D\u0647 \u0633\u0641\u06CC\u062F", "\u0635\u0641\u062D\u0647 \u0633\u06CC\u0627\u0647" };
+                case "he": return new string[] { "Enter", "\u05E8\u05D5\u05D5\u05D7", "\u05DE\u05E1\u05DA \u05DC\u05D1\u05DF", "\u05DE\u05E1\u05DA \u05E9\u05D7\u05D5\u05E8" };
+                default:   return new string[] { "Enter", "Space", "white screen", "black screen" };
+            }
         }
 
         static string RightClick(CultureInfo ci)
