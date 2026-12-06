@@ -627,6 +627,9 @@ static class ScreenBlackout
     static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll")]
     static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [DllImport("user32.dll")]
+    static extern IntPtr CreateCursor(IntPtr hInst, int xHotSpot, int yHotSpot, int nWidth, int nHeight,
+                                      byte[] pvANDPlane, byte[] pvXORPlane);
 
     static readonly LowLevelKeyboardProc hookProc = HookCallback; // kept alive for the hook
     static IntPtr hook = IntPtr.Zero;
@@ -1166,7 +1169,9 @@ static class ScreenBlackout
             f.BackColor = T.Fill;
             f.Location  = s.Bounds.Location;
             f.Size      = s.Bounds.Size;
-            f.Cursor    = Cursors.Default;
+            // With a single screen the mouse pointer is hidden while the screen is covered.
+            // It belongs to this window only, so it comes back as soon as the window closes.
+            f.Cursor    = (screens.Length == 1) ? BlankCursor() : Cursors.Default;
             // One taskbar button for the whole blackout (on the first screen)
             f.ShowInTaskbar = (blackForms.Count == 0);
             // Never let it be minimized (e.g. by Win+D); keep the screen covered
@@ -1266,6 +1271,24 @@ static class ScreenBlackout
     }
 
     // ---------- Helpers ----------
+    // A fully transparent mouse pointer
+    static Cursor blankCursor;
+    static Cursor BlankCursor()
+    {
+        if (blankCursor != null) return blankCursor;
+        try
+        {
+            const int size = 32;
+            byte[] andMask = new byte[size * size / 8];
+            byte[] xorMask = new byte[size * size / 8];
+            for (int i = 0; i < andMask.Length; i++) andMask[i] = 0xFF; // AND 1 + XOR 0 = transparent
+            IntPtr h = CreateCursor(GetModuleHandle(null), 0, 0, size, size, andMask, xorMask);
+            if (h != IntPtr.Zero) blankCursor = new Cursor(h);
+        }
+        catch { }
+        return blankCursor != null ? blankCursor : Cursors.Default;
+    }
+
     // Dark icon: embedded in the exe at build time (decoded from the .bat file)
     static Icon LoadDarkIcon()
     {
