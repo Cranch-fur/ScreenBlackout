@@ -31,7 +31,9 @@ On a regular LCD it still works, but black will glow slightly because the backli
 | Switch between black and white | **Space** | — |
 | Cancel | **Esc** | — |
 
-**Only one screen?** There's nothing to choose, so it goes black straight away. Press **Space** while it's black to switch to white and back. The mouse pointer is hidden while the screen is covered and comes back when you close it.
+**Only one screen?** There's nothing to choose, so it goes black straight away. Press **Space** while it's black to switch to white and back.
+
+When every screen is covered (with **0**, or by ticking them all), the mouse pointer is hidden too and comes back when you close it.
 
 To bring a screen back, click on the black screen or press any key while it's focused. You can also right-click **Screen Blackout** in the taskbar and choose **Close window**.
 

@@ -1169,9 +1169,9 @@ static class ScreenBlackout
             f.BackColor = T.Fill;
             f.Location  = s.Bounds.Location;
             f.Size      = s.Bounds.Size;
-            // With a single screen the mouse pointer is hidden while the screen is covered.
-            // It belongs to this window only, so it comes back as soon as the window closes.
-            f.Cursor    = (screens.Length == 1) ? BlankCursor() : Cursors.Default;
+            // When every screen is covered (or there is only one), the mouse pointer is hidden.
+            // It belongs to these windows only, so it comes back as soon as they close.
+            f.Cursor    = (targets.Count == screens.Length) ? BlankCursor() : Cursors.Default;
             // One taskbar button for the whole blackout (on the first screen)
             f.ShowInTaskbar = (blackForms.Count == 0);
             // Never let it be minimized (e.g. by Win+D); keep the screen covered
